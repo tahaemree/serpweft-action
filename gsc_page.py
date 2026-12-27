@@ -2,8 +2,151 @@
 
 import json
 import re
+import unicodedata
 from html.parser import HTMLParser
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
+
+
+_UNRESERVED_RE = re.compile(r"[A-Za-z0-9._~-]")
+_PERCENT_TOKEN_RE = re.compile(r"%([0-9a-fA-F]{2})")
+_PATH_SAFE = "/:@!$&'()*+,;=-._~"
+_QUERY_SAFE = "/:@!$&'()*+,;=-._~?"
+
+
+def _normalize_component(text: str, safe: str) -> str:
+    out = []
+    buf = []
+    pending_bytes = bytearray()
+
+    def flush_buf():
+        if buf:
+            normalized = unicodedata.normalize("NFC", "".join(buf))
+            out.append(quote(normalized, safe=""))
+            buf.clear()
+
+    def flush_bytes():
+        if not pending_bytes:
+            return
+        raw = bytes(pending_bytes)
+        pending_bytes.clear()
+        idx = 0
+        while idx < len(raw):
+            try:
+                buf.append(raw[idx:].decode("utf-8"))
+                break
+            except UnicodeDecodeError as exc:
+                if exc.start > 0:
+                    buf.append(raw[idx:idx + exc.start].decode("utf-8"))
+                flush_buf()
+                for byte in raw[idx + exc.start:idx + exc.end]:
+                    out.append(f"%{byte:02X}")
+                idx += exc.end
+
+    def feed_literal(segment: str):
+        for ch in segment:
+            if ord(ch) < 0x80:
+                if _UNRESERVED_RE.fullmatch(ch):
+                    buf.append(ch)
+                elif ch in safe:
+                    flush_buf()
+                    out.append(ch)
+                else:
+                    flush_buf()
+                    out.append(f"%{ord(ch):02X}")
+            else:
+                buf.append(ch)
+
+    pos = 0
+    for match in _PERCENT_TOKEN_RE.finditer(text):
+        start, end = match.span()
+        if start > pos:
+            flush_bytes()
+            feed_literal(text[pos:start])
+        byte = int(match[1], 16)
+        if byte >= 0x80:
+            pending_bytes.append(byte)
+        elif _UNRESERVED_RE.fullmatch(chr(byte)):
+            flush_bytes()
+            buf.append(chr(byte))
+        else:
+            flush_bytes()
+            flush_buf()
+            out.append(f"%{byte:02X}")
+        pos = end
+    flush_bytes()
+    if pos < len(text):
+        feed_literal(text[pos:])
+    flush_buf()
+    return "".join(out)
+
+
+def normalize_url(url: str) -> str:
+    """Normalize Unicode (NFC/IDNA) and percent-encoding without decoding reserved escapes."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    netloc = parts.netloc
+    if scheme in ("http", "https") and parts.hostname is not None:
+        host = parts.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        elif not host.isascii():
+            host = unicodedata.normalize("NFC", host).encode("idna").decode("ascii")
+        port = parts.port
+        if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+            port = None
+        userinfo = parts.netloc.rsplit("@", 1)[0] + "@" if "@" in parts.netloc else ""
+        netloc = f"{userinfo}{host}" + (f":{port}" if port is not None else "")
+    return parts._replace(
+        scheme=scheme,
+        netloc=netloc,
+        path=_normalize_component(parts.path, _PATH_SAFE),
+        query=_normalize_component(parts.query, _QUERY_SAFE),
+        fragment=_normalize_component(parts.fragment, _QUERY_SAFE),
+    ).geturl()
+
+
+def _has_value(value) -> bool:
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, dict)):
+        return bool(value)
+    return True
+
+
+def _has_valid_rating(value) -> bool:
+    return isinstance(value, dict) and (
+        _has_value(value.get("@id")) or _has_value(value.get("ratingValue"))
+    )
+
+
+def _has_valid_review(review) -> bool:
+    items = review if isinstance(review, list) else ([review] if review is not None else [])
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if _has_value(item.get("@id")):
+            return True
+        if _has_valid_rating(item.get("reviewRating")) or (
+            _has_value(item.get("author")) and _has_value(item.get("reviewBody"))
+        ):
+            return True
+    return False
+
+
+def _has_valid_aggregate_rating(rating) -> bool:
+    items = rating if isinstance(rating, list) else ([rating] if rating is not None else [])
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if _has_value(item.get("@id")):
+            return True
+        if _has_value(item.get("ratingValue")) and (
+            _has_value(item.get("reviewCount")) or _has_value(item.get("ratingCount"))
+        ):
+            return True
+    return False
 
 
 def page_in_property(site: str, url: str) -> bool:
@@ -50,6 +193,9 @@ class _Page(HTMLParser):
         self.untyped_json = 0
         self.schema_types = set()
         self.product_issues = set()
+        self.product_count = 0
+        self.product_merchant_count = 0
+        self.product_snippet_only_count = 0
         self.capture = None
         self.parts = []
         self.base = None
@@ -156,14 +302,35 @@ class _Page(HTMLParser):
                             self.untyped_json += 1
                         self.schema_types.update(valid)
                         if "Product" in valid:
+                            self.product_count += 1
                             if not entity.get("image"):
                                 self.product_issues.add("product_image_missing")
-                            offers = entity.get("offers", [])
-                            for offer in offers if isinstance(offers, list) else [offers]:
-                                if not isinstance(offer, dict) or not any(
-                                    offer.get(k) is not None for k in ("price","lowPrice","priceSpecification","@id")
+                            raw_offers = entity.get("offers")
+                            offer_list = (
+                                raw_offers
+                                if isinstance(raw_offers, list)
+                                else ([raw_offers] if raw_offers is not None else [])
+                            )
+                            has_valid_offer = False
+                            for offer in offer_list:
+                                if isinstance(offer, dict) and any(
+                                    _has_value(offer.get(k))
+                                    for k in ("price", "lowPrice", "priceSpecification", "@id")
                                 ):
+                                    has_valid_offer = True
+                                else:
                                     self.product_issues.add("product_price_missing")
+                            has_valid_snippet = _has_valid_review(
+                                entity.get("review")
+                            ) or _has_valid_aggregate_rating(
+                                entity.get("aggregateRating")
+                            )
+                            if has_valid_offer:
+                                self.product_merchant_count += 1
+                            elif has_valid_snippet:
+                                self.product_snippet_only_count += 1
+                            elif not offer_list:
+                                self.product_issues.add("product_offers_missing")
             except (ValueError, RecursionError):
                 self.invalid_json += 1
         elif tag == "title":
@@ -189,17 +356,25 @@ def inspect_markup(page_url, html, include_metadata=False, *, full_metadata=Fals
         add("long_title", "Check truncation in previews. This is a heuristic.")
     if any(len(t) > 170 for t in page.descriptions):
         add("long_description", "Review the snippet in context. This is a heuristic.")
+    try:
+        norm_page_url = normalize_url(page_url)
+    except ValueError:
+        norm_page_url = page_url
     alternates = {}
     for language, href in page.alternates:
         try:
-            target = urlsplit(urljoin(urljoin(page_url, page.base or ""), href))
-            valid = href and target.scheme in ("http", "https") and target.hostname
+            target = urlsplit(urljoin(urljoin(norm_page_url, page.base or ""), href))
+            valid = bool(href and target.scheme in ("http", "https") and target.hostname)
+            norm_target = (
+                normalize_url(target._replace(fragment="").geturl()) if valid else ""
+            )
         except ValueError:
             valid = False
+            norm_target = ""
         if not valid or language in alternates or not re.fullmatch(r"x-default|[a-z]{2,3}(?:-[a-z0-9]{2,8})*", language):
             add("hreflang_invalid", "Review duplicate or invalid alternate declarations.")
         else:
-            alternates[language] = target._replace(fragment="").geturl()
+            alternates[language] = norm_target
     if page.bad_head:
         add("canonical_outside_head", "Move canonical links into the document head.")
     if page.noindex:
@@ -220,10 +395,12 @@ def inspect_markup(page_url, html, include_metadata=False, *, full_metadata=Fals
         )
     else:
         try:
-            canonical = urljoin(urljoin(page_url, page.base or ""), page.canonicals[0])
+            canonical = normalize_url(
+                urljoin(urljoin(norm_page_url, page.base or ""), page.canonicals[0])
+            )
         except ValueError:
             canonical = None
-        if canonical != page_url:
+        if canonical != norm_page_url:
             add(
                 "canonical_differs",
                 "Check redirects and the preferred URL. Consolidation may be intentional.",
@@ -248,7 +425,12 @@ def inspect_markup(page_url, html, include_metadata=False, *, full_metadata=Fals
         if len(values) != 1 or not values[0]:
             add(key + "_review", advice)
     for code in sorted(page.product_issues):
-        add(code, "Check product eligibility and referenced offers in the rendered document.")
+        advice = (
+            "Specify valid offers for merchant listings, or review/aggregateRating for product snippets."
+            if code == "product_offers_missing"
+            else "Check product eligibility and referenced offers in the rendered document."
+        )
+        add(code, advice)
     if page.untyped_json:
         add(
             "json_ld_type_review",
@@ -279,11 +461,18 @@ def inspect_markup(page_url, html, include_metadata=False, *, full_metadata=Fals
     }
     if full_metadata:
         metadata["alternates"] = alternates
+        metadata["products"] = {
+            "total": page.product_count,
+            "merchant": page.product_merchant_count,
+            "snippet_only": page.product_snippet_only_count,
+        }
         metadata["links"] = set()
         for href in page.links:
             try:
-                link = urlsplit(urljoin(urljoin(page_url, page.base or ""), href))
-                metadata["links"].add(link._replace(query="", fragment="").geturl())
+                link = urlsplit(urljoin(urljoin(norm_page_url, page.base or ""), href))
+                metadata["links"].add(
+                    normalize_url(link._replace(query="", fragment="").geturl())
+                )
             except ValueError:
                 continue
     return {

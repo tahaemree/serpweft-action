@@ -7,7 +7,7 @@ Catch accidental noindex directives, lost pages, canonical changes and structure
 Add this step after building the baseline and candidate in the same job. Use `permissions: contents: read` for checkout. Pin a reviewed commit SHA in production.
 
 ```yaml
-- uses: tahaemree/serpweft-action@v2.0.2
+- uses: tahaemree/serpweft-action@v2.1.0
   id: seo
   with:
     before: baseline/dist
@@ -62,3 +62,7 @@ Use `profile: balanced` for advisory title, description length and heading-order
 ```
 
 The example has expired. Supply the real expiry date. All paths are local runner paths. Keep private weights out of fork PRs. For reproducible installs replace the example tag with the release commit SHA.
+
+### Pull request summaries
+
+Review the [summary guide](PR_GUIDE.md) and [deployment checks](DEPLOYMENT_CHECKS.md). Summaries now group blockers and warnings, hide paths by default and report incomplete evidence. Set `show-details: 'true'` only in trusted private workflows. This release also updates Googlebot rules, repeated headers, Unicode links, destination rendering and Product offer comparisons. Try `python -S scripts/pr_demo.py` locally.
