@@ -7,7 +7,7 @@ Catch accidental noindex directives, lost pages, canonical changes and structure
 Add this step after building the baseline and candidate in the same job. Use `permissions: contents: read` for checkout. Pin a reviewed commit SHA in production.
 
 ```yaml
-- uses: tahaemree/serpweft-action@v2.1.0
+- uses: tahaemree/serpweft-action@v2.1.1
   id: seo
   with:
     before: baseline/dist
@@ -66,3 +66,7 @@ The example has expired. Supply the real expiry date. All paths are local runner
 ### Pull request summaries
 
 Review the [summary guide](PR_GUIDE.md) and [deployment checks](DEPLOYMENT_CHECKS.md). Summaries now group blockers and warnings, hide paths by default and report incomplete evidence. Set `show-details: 'true'` only in trusted private workflows. This release also updates Googlebot rules, repeated headers, Unicode links, destination rendering and Product offer comparisons. Try `python -S scripts/pr_demo.py` locally.
+
+### Capture compatibility
+
+As of v2.1.1, `status: null` in deployment JSON is unobserved, never a successful response. Report status coverage separately from DOM coverage. Use URL paths with forward slashes only. See [SerpWeft browser capture](https://github.com/tahaemree/serpweft/blob/v6.0.0/CAPTURE.md).

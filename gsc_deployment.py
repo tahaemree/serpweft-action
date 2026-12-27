@@ -212,11 +212,12 @@ def check(args, result, old, new):
             else:
                 raise ValueError
     for route, item in data.items():
-        if (not route.startswith("/") or route.startswith("//") or not isinstance(item, dict)
+        if (not route.startswith("/") or route.startswith("//") or "\\" in route or not route.isprintable() or not isinstance(item, dict)
                 or item.keys() - {"status","location","robots","html"} or
                 not all(isinstance(v, str) or (k == "html" and v is None) for k, v in item.items() if k != "status")):
             raise ValueError
-        if "location" in item and (not item["location"].startswith("/") or item["location"].startswith("//")):
+        if "location" in item and (not item["location"].startswith("/") or item["location"].startswith("//")
+                                   or "\\" in item["location"] or not item["location"].isprintable()):
             raise ValueError
         status = item.get("status")
         if status is not None and (type(status) is not int or not 100 <= status <= 599):
@@ -225,7 +226,7 @@ def check(args, result, old, new):
     for path, row in data.items():
         if "html" in row and path in routes:
             renders[path] = _parse_render(new[routes[path]]["_meta"]["url"], row["html"])
-    result["evidence"] = {"routes": len(routes), "status_observed": sum("status" in data.get(p,{}) for p in routes),
+    result["evidence"] = {"routes": len(routes), "status_observed": sum(data.get(p,{}).get("status") is not None for p in routes),
                           "render_observed": sum(renders.get(p) is not None for p in routes)}
     for path, row in data.items():
         name = routes.get(path) or old_routes.get(path)
