@@ -16,6 +16,12 @@ def main():
     if env["FAIL"] not in ("true", "false"):
         raise SystemExit("Expected true or false for fail-on-regression")
     for option, key in (
+        ("profile", "PROFILE"),
+        ("policy", "POLICY"),
+        ("deployment", "DEPLOYMENT"),
+        ("redirects", "REDIRECTS"),
+        ("headers", "HEADERS"),
+        ("sources", "SOURCES"),
         ("before", "BEFORE"), ("after", "AFTER"), ("base", "BASE"),
         ("url-style", "STYLE"), ("weights", "WEIGHTS"), ("sitemap", "MAP"),
         ("max-affected", "MAX"), ("max-risk-share", "RISK"), ("format", "FORMAT"),
@@ -30,6 +36,10 @@ def main():
     folder = Path(tempfile.mkdtemp(dir=env["RUNNER_TEMP"])).resolve()
     if env["LINKS"] == "true":
         sys.argv.append(f"--graph={folder / 'graph.json'}")
+    if env.get("SITEMAP_COVERAGE", "false") not in ("true", "false"):
+        raise SystemExit("Expected true or false for sitemap-coverage")
+    if env.get("SITEMAP_COVERAGE") == "true":
+        sys.argv.append("--sitemap-coverage")
     result, output = analyze()
     share = result["impact"].get("at_risk_share", "")
     candidate = Path(env["AFTER"]).resolve()
@@ -57,7 +67,10 @@ def main():
                 print(f"| {code} | {n} |", file=summary)
         if share != "":
             print(f"\nChanged share of matched traffic: {share:.2%}", file=summary)
-    return int(bool(count) and env["FAIL"] == "true")
+        print(f"Blocking errors: {result['blocking']} · Suppressed: {len(result['suppressed'])}", file=summary)
+        if share != "":
+            print(f"Error share of matched traffic: {result['impact']['regressed_share']:.2%}", file=summary)
+    return int(bool(result["blocking"]) and env["FAIL"] == "true")
 
 
 if __name__ == "__main__":

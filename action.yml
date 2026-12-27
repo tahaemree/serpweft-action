@@ -40,6 +40,27 @@ inputs:
   format:
     description: Preferred artifact (json or sarif)
     default: json
+  profile:
+    description: Offline verifier profile option
+    default: 'strict'
+  policy:
+    description: Offline verifier policy option
+    default: ''
+  deployment:
+    description: Offline verifier deployment option
+    default: ''
+  redirects:
+    description: Offline verifier redirects option
+    default: ''
+  headers:
+    description: Offline verifier headers option
+    default: ''
+  sources:
+    description: Offline verifier sources option
+    default: ''
+  sitemap-coverage:
+    description: Offline verifier sitemap-coverage option
+    default: 'false'
 outputs:
   artifact:
     description: Selected report path
@@ -65,6 +86,13 @@ runs:
     - id: review
       shell: bash
       env:
+        PROFILE: ${{ inputs.profile }}
+        POLICY: ${{ inputs.policy }}
+        DEPLOYMENT: ${{ inputs.deployment }}
+        REDIRECTS: ${{ inputs.redirects }}
+        HEADERS: ${{ inputs.headers }}
+        SOURCES: ${{ inputs.sources }}
+        SITEMAP_COVERAGE: ${{ inputs.sitemap-coverage }}
         RISK: ${{ inputs.max-risk-share }}
         EXCLUDE: ${{ inputs.exclude }}
         LINKS: ${{ inputs.check-links }}

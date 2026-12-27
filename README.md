@@ -42,3 +42,9 @@ Use `check-links: 'true'` only on complete sites. Use `exclude` for newline-sepa
 On trusted main builds you can explicitly upload `steps.seo.outputs.sarif` via github/codeql-action/upload-sarif with security-events write permission. Never give that permission to arbitrary build scripts. Our smoke test uploads a clean synthetic report only.
 
 Tam site çıktılarında `check-links` kullanın. Trafik payı yalnızca ağırlığı eşleşen dosyaları kapsar. Dosya isimlerini ve trafik verilerini paylaşmadan önce raporu kontrol edin.
+
+## Version 2
+
+Review with the same engine as SerpWeft 4.3. Choose `profile: balanced` for advisory hints, keep strict for compatibility. Set `policy` and `sources` to trusted JSON paths. Optional `deployment`, `headers` and `redirects` are local artifacts. Use `sitemap-coverage: 'true'` with a sitemap. Only error-level findings block a build. New reachability and deployment checks can flag previously passing snapshots. Keep private weights and artifacts out of untrusted workflows.
+
+See the [engine guide](https://github.com/tahaemree/serpweft/blob/v4.3.0/README.md) for input formats. Run `python -S -m unittest test_offline` or `python scripts/shop_demo.py` locally.

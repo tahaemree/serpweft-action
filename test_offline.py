@@ -20,6 +20,17 @@ class Offline(unittest.TestCase):
             (self.root / (name + ".html")).write_text(html, encoding="utf8")
         return scan(self.root, BASE)
 
+    def test_traffic(self):
+        from gsc_verify import exposure
+        data = dict(weights={"a": 300, "b": 500}, unmatched_clicks=200, returned_clicks=1000)
+        result = dict(regressions=[dict(file="a", level="error")] * 2 + [dict(file="b", level="warning")],
+                      impact={"at_risk_share": 1})
+        exposure(result, data, {"a": "app/page.tsx"})
+        self.assertEqual(result["impact"]["regressed_share"], .375)
+        self.assertEqual(result["impact"]["regressed_returned_share"], .3)
+        with self.assertRaises(ValueError):
+            exposure(result, data, {"a": "../secret"})
+
     def test_metadata_tail(self):
         prefix = "a" * 240
         old = self.build(index=f"<title>{prefix}x</title>")
@@ -66,3 +77,65 @@ class Offline(unittest.TestCase):
         index.write_text(f"<sitemapindex><sitemap><loc>{BASE}../secret.xml</loc></sitemap></sitemapindex>")
         with self.assertRaises(ValueError):
             list(sitemap_issues(index, pages, BASE))
+
+    def test_catalog(self):
+        from scripts.shop_demo import run
+        result = run()
+        self.assertEqual(result["pages"], 100)
+        codes = [f["code"] for f in result["before_fix"]]
+        self.assertEqual(codes.count("orphan_page"), 3)
+        self.assertEqual(codes.count("noindex"), 1)
+        self.assertEqual(result["matched_click_share"], .30)
+        self.assertEqual(result["after_fix"], [])
+
+    def test_url_identity(self):
+        from gsc_verify import normalize_url
+        self.assertEqual(normalize_url(BASE+"ürün.html"), BASE+"%C3%BCr%C3%BCn.html")
+        self.assertNotEqual(normalize_url(BASE+"a%2fb"), BASE+"a/b")
+        self.build(index='<a href="/a">a</a>')
+        old = scan(self.root, BASE, graph={})
+        self.build(index='<a href="/b">b</a>')
+        result = compare(old, scan(self.root, BASE, graph={}))
+        self.assertEqual(result["regressions"][0]["target"], BASE+"b")
+
+    def test_balance(self):
+        from gsc_verify import apply_policy, sarif
+        old = self.build(index="<title>x</title>")
+        new = self.build(index='<body>\n<link rel=canonical href="/">\n<meta name=robots content=noindex>')
+        data = compare(old, new)
+        apply_policy(data, new, "balanced", {})
+        self.assertIn("canonical_outside_head", [i["code"] for i in data["regressions"]])
+        item = next(x for x in sarif(data)["runs"][0]["results"] if x["ruleId"] == "noindex")
+        self.assertEqual(item["locations"][0]["physicalLocation"]["region"]["startLine"], 3)
+        self.assertIn(BASE, item["message"]["text"])
+        for day, count in [("2099-01-01", 1), ("2000-01-01", 2)]:
+            data = {"regressions":[{"code":"noindex","file":p} for p in ("a.html","b.html")]+[{"code":"long_title"}]}
+            apply_policy(data, {}, "balanced", {"exceptions":[dict(code="noindex",path="a.html",owner="a",reason="draft",expires=day)]})
+            self.assertEqual(data["blocking"], count)
+
+    def test_cycle(self):
+        self.build(index="Home", a='<a href="/b.html">', b='<a href="/a.html">')
+        self.assertIn("unreachable_page", scan(self.root, BASE, graph={})["a.html"])
+
+    def test_artifacts(self):
+        import gsc_deployment as d
+        from types import SimpleNamespace
+        old = self.build(old="old")
+        (self.root/"old.html").unlink()
+        new = self.build(index="new")
+        path = self.root/"evidence.json"
+        args = SimpleNamespace(before=self.root, after=self.root, deployment=path, redirects=None, headers=None)
+        for target, expected in [("/", []), ("/lost", ["removed_page","redirect_bad_target"])]:
+            path.write_text(json.dumps({"/old.html":{"status":301,"location":target},"/":{"status":200}}))
+            result = compare(old,new)
+            d.check(args,result,old,new)
+            self.assertEqual([x["code"] for x in result["regressions"] if x.get("file")=="old.html"], expected)
+        path.write_text(json.dumps({"/":{"html":"<meta name=robots content=noindex>"}}))
+        args.redirects = self.root/"_redirects"
+        args.redirects.write_text("/a /b 301\n/b /a 301")
+        result = compare(new,new)
+        d.check(args,result,new,new)
+        self.assertTrue({"redirect_loop","render_noindex"} <= {x["code"] for x in result["regressions"]})
+        pages = self.build(index='<script type="application/ld+json">{"@type":"Product","offers":{}}</script>')
+        self.assertIn("product_image_missing", pages["index.html"])
+        self.assertIn("product_price_missing", pages["index.html"])
