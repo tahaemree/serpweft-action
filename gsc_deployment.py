@@ -2,7 +2,8 @@
 import json
 import re
 from fnmatch import fnmatchcase
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urljoin
+from gsc_page import expiration, normalize_url
 from gsc_page import inspect_markup
 
 _HEADER_NAME_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
@@ -158,7 +159,7 @@ def _parse_render(url, html):
     if html is None or not _has_render_content(html):
         return None
     try:
-        return inspect_markup(url, html, True)[0]
+        return inspect_markup(url, html, True, full_metadata=True)[0]
     except (ValueError, TypeError, AssertionError, RecursionError):
         return None
 
@@ -193,6 +194,7 @@ def check(args, result, old, new):
             if not target.startswith("/") or status not in ("301","302","307","308") or "*" in source:
                 raise ValueError
             data.setdefault(source, {}).update(status=int(status), location=target)
+    canonical_headers = {}
     if args.headers:
         pattern = None
         for row in rows(args.headers):
@@ -202,6 +204,24 @@ def check(args, result, old, new):
                 name, sep, value = row.partition(":")
                 if not sep or not _HEADER_NAME_RE.fullmatch(name):
                     raise ValueError
+                if name.lower() == "link":
+                    for target, params in re.findall(r"<([^>]+)>([^<]*)",value):
+                        rel = re.search(r"""(?:^|;)\s*rel\s*=\s*["']?([^;"', ]+)""",params,re.I)
+                        if not rel or rel[1].lower() not in ("canonical","alternate"):
+                            continue
+                        for route, filename in routes.items():
+                            if not fnmatchcase(route, pattern):
+                                continue
+                            meta = new[filename]["_meta"]
+                            link = normalize_url(urljoin(meta["url"],target))
+                            if rel[1].lower() == "canonical":
+                                previous = canonical_headers.setdefault(route,link)
+                                if previous != link or link != (meta.get("resolved_canonical") or meta["url"]):
+                                    findings.append({"code":"header_canonical_conflict","file":filename})
+                            else:
+                                lang = re.search(r"""(?:^|;)\s*hreflang\s*=\s*["']?([\w-]+)""",params,re.I)
+                                if lang and meta["alternates"].get(lang[1].lower(),link) != link:
+                                    findings.append({"code":"header_hreflang_conflict","file":filename})
                 if name.lower() == "x-robots-tag":
                     value = value.strip()
                     if value:
@@ -222,6 +242,9 @@ def check(args, result, old, new):
         status = item.get("status")
         if status is not None and (type(status) is not int or not 100 <= status <= 599):
             raise ValueError
+    for route, filename in routes.items():
+        if _robots_disallowed(after_rules, route) and ("noindex" in new[filename] or _header_noindex(data.get(route,{}).get("robots",""))):
+            findings.append({"code":"robots_blocks_noindex","file":filename})
     renders = {}
     for path, row in data.items():
         if "html" in row and path in routes:
@@ -237,17 +260,35 @@ def check(args, result, old, new):
             issue("http_error")
         if _header_noindex(row.get("robots", "")):
             issue("header_noindex")
+        for line in row.get("robots","").splitlines():
+            if re.match(r"^\s*(?:googlebot\s*:\s*)?unavailable_after\s*:",line,re.I):
+                expired = expiration(line)
+                if expired:
+                    issue(expired)
         if "html" in row and path in routes:
             report = renders.get(path)
             if report is None:
                 issue("render_incomplete")
             else:
                 page = new[routes[path]]
+                source, final = page["_meta"], report["metadata"]
+                def loss(code, before, after):
+                    if before > after:
+                        issue("render_" + code + "_loss")
+                        findings[-1].update(before=before, after=after, device=getattr(args,"device",None))
+                for key, label in (("titles","title"),("headings","h1")):
+                    loss(label,len(source[key]),len(final[key]))
+                links = set(source.get("internal",()))
+                loss("link",len(links),len(links.intersection(final["links"])))
+                originals = set(source["alternates"].items())
+                loss("hreflang",len(originals),len(originals.intersection(final["alternates"].items())))
+                for key, label in (("total","product"),("merchant","offer")):
+                    loss(label,source["products"][key],final["products"][key])
                 for key in ("resolved_canonical", "robots"):
                     if report["metadata"][key] != page["_meta"][key]:
                         issue("render_" + key + "_mismatch")
                 for finding in report["findings"]:
-                    if finding["code"] in ("noindex","invalid_json_ld","canonical_differs") and finding["code"] not in page:
+                    if finding["code"] in ("noindex","invalid_json_ld","canonical_differs","multiple_canonicals","canonical_outside_head","meta_refresh_instant","unavailable_after_expired") and finding["code"] not in page:
                         issue("render_" + finding["code"])
         if status not in (301,302,307,308):
             continue

@@ -61,6 +61,56 @@ def _validate_source_path(path):
     return path
 
 
+class ParseCache(dict):
+    """Trusted local, single-writer cache. Never load an untrusted PR artifact."""
+    def __init__(self,path):
+        super().__init__()
+        self.path=path
+        self.used=set()
+        self.dirty=False
+        self.version=hashlib.sha256(Path(__file__).read_bytes()+Path(__file__).with_name("gsc_page.py").read_bytes()).hexdigest()
+        if path.is_symlink():
+            raise ValueError("Symlink cache")
+        if path.exists():
+            stored=json.loads(path.read_text(encoding="utf8"))
+            if stored.get("format")!="serpweft-parse-1":
+                raise ValueError("Not a parse cache")
+            if stored["version"]==self.version:
+                for url,digest,report,texts in stored["rows"]:
+                    meta=report["metadata"]
+                    meta["robots"]=[tuple(row) for row in meta["robots"]]
+                    meta["links"]=set(meta["links"])
+                    super().__setitem__((url,bytes.fromhex(digest)),(report,texts))
+
+    def __getitem__(self,key):
+        self.used.add(key)
+        return super().__getitem__(key)
+
+    def __setitem__(self,key,value):
+        self.used.add(key)
+        self.dirty=True
+        super().__setitem__(key,value)
+
+    def save(self):
+        import tempfile
+        if not self.dirty and len(self)==len(self.used) and self.path.exists():
+            return
+        rows=[[url,digest.hex(),report,texts] for (url,digest),(report,texts) in self.items()
+              if (url,digest) in self.used]
+        with tempfile.NamedTemporaryFile(mode="w",dir=self.path.parent,encoding="utf8",delete=False) as stream:
+            tmp=Path(stream.name)
+            try:
+                json.dump(dict(format="serpweft-parse-1",version=self.version,rows=rows),stream,default=sorted)
+            except Exception:
+                stream.close()
+                tmp.unlink(missing_ok=True)
+                raise
+        try:
+            tmp.replace(self.path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 def scan(
     folder,
     base,
@@ -98,11 +148,12 @@ def scan(
         routes.add(url)
         raw = path.read_bytes()
         key = (url, hashlib.sha256(raw).digest())
-        if cache is not None and key in cache:
+        reusable = cache is not None and b"unavailable_after" not in raw.lower() and b"&#" not in raw
+        if reusable and key in cache:
             report, texts = cache[key]
         else:
             report, texts = inspect_markup(url, raw.decode("utf-8-sig"), True, full_metadata=True)
-            if cache is not None:
+            if reusable:
                 cache[key] = (report, texts)
         codes = {item["code"]: 1 for item in report["findings"]}
         counts = report["counts"]
@@ -126,8 +177,11 @@ def scan(
             codes["json_ld_type_review"] = counts["untyped_json_ld"]
         codes["_meta"] = dict(report["metadata"], url=url)
         links = codes["_meta"].pop("links", ())
+        codes["_meta"]["internal"] = sorted(link for link in links if link.startswith(base))
         if graph is not None:
-            graph[url] = {"sources": [], "targets": [], "broken": []}
+            graph[url] = {"sources": [], "targets": [], "broken": [],
+                          "nofollow": [link for link in codes["_meta"]["nofollow"] if link.startswith(base)],
+                          "parameterized":codes["_meta"]["parameterized"]}
             for link in sorted({normalize_url(link) for link in links}):
                 if not link.startswith(base) or link == url:
                     continue
@@ -151,7 +205,7 @@ def scan(
         for target in alternates[url]:
             if target in alternates and url not in alternates[target]:
                 codes["hreflang_no_return"] = codes.get("hreflang_no_return", 0) + 1
-            elif graph is not None and target.startswith(base) and target not in alternates:
+            elif target.startswith(base) and target not in alternates:
                 codes["hreflang_missing"] = codes.get("hreflang_missing", 0) + 1
     if graph is not None:
         for source, entry in graph.items():
@@ -190,6 +244,8 @@ def scan(
             if entry["broken"]:
                 codes["broken_internal_link"] = len(entry["broken"])
                 codes["_meta"]["broken"] = entry["broken"]
+            if entry["sources"] and all(url in graph[src]["nofollow"] for src in entry["sources"]):
+                codes["nofollow_only"]=1
             if url not in configured_set and not entry["sources"]:
                 codes["orphan_page"] = 1
     return issues
@@ -344,14 +400,14 @@ def sitemap_issues(path, pages, base, complete=False):
             yield {"entry": i, "code": "sitemap_missing_file"}
             continue
         name, codes = routes[url]
-        for code in ("noindex", "canonical_differs", "multiple_canonicals"):
+        for code in ("noindex", "canonical_differs", "multiple_canonicals","robots_disallowed"):
             if code in codes:
                 yield {"file": name, "code": "sitemap_" + code}
 
 
     if complete:
         for url, (name, codes) in routes.items():
-            if url not in seen and "noindex" not in codes and "canonical_differs" not in codes:
+            if url not in seen and not {"noindex","canonical_differs","multiple_canonicals","robots_disallowed"}.intersection(codes):
                 yield {"file":name,"code":"sitemap_omitted"}
 
 
@@ -360,7 +416,7 @@ def _comparable(pages):
     return {
         name: {
             **codes,
-            "_meta": {k: v for k, v in codes.get("_meta", {}).items() if k not in ("shared", "lines")},
+            "_meta": {k: v for k, v in codes.get("_meta", {}).items() if k not in ("shared", "lines", "internal")},
         }
         for name, codes in pages.items()
     }
@@ -404,7 +460,7 @@ def impact(old, new, weights=None):
     }
 
 
-HINTS = {"long_title", "long_description", "heading_level_skipped"}
+HINTS = {"nofollow_only", "hreflang_missing", "render_link_loss", "render_h1_loss", "meta_refresh_review", "unavailable_after_invalid", "long_title", "long_description", "heading_level_skipped"}
 
 
 def apply_policy(result, pages, profile, policy):
@@ -499,6 +555,8 @@ def exposure(result, data, sources):
 def analyze(argv=None, focus=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-risk-share", type=float, help="Maximum changed share of matched weights (0-1)")
+    parser.add_argument("--parse-cache",type=Path,help="Trusted private parse cache outside builds")
+    parser.add_argument("--device", choices=("desktop", "mobile"))
     for field in ("deployment", "redirects", "headers"):
         parser.add_argument("--" + field, type=Path)
     parser.add_argument("--sitemap-coverage", action="store_true")
@@ -558,7 +616,9 @@ def analyze(argv=None, focus=None):
         if args.before.samefile(args.after):
             parser.error("Provide two different build directories.")
         norm_base = normalize_url(args.base)
-        cache = {}
+        if args.parse_cache and any(args.parse_cache.resolve().is_relative_to(p.resolve()) for p in (args.before,args.after)):
+            raise ValueError("Use a private cache outside builds")
+        cache = ParseCache(args.parse_cache) if args.parse_cache else {}
         graphs = [{}, {}] if args.graph else [None, None]
         reachabilities = [{}, {}] if args.graph else [None, None]
         old, new = [
@@ -608,13 +668,19 @@ def analyze(argv=None, focus=None):
         if args.sitemap_coverage and not args.sitemap:
             parser.error("Supply a sitemap for coverage checks.")
         if args.sitemap:
-            result["regressions"].extend(sitemap_issues(args.sitemap, new, args.base, args.sitemap_coverage))
+            from gsc_deployment import _robots_rules, _robots_disallowed
+            rules=_robots_rules(args.after)
+            sitemap_pages={k:dict(v,robots_disallowed=1) if _robots_disallowed(rules,urlsplit(v["_meta"]["url"]).path)
+                           else v for k,v in new.items()}
+            result["regressions"].extend(sitemap_issues(args.sitemap, sitemap_pages, args.base, args.sitemap_coverage))
         apply_policy(result, new, args.profile, json.loads(args.policy.read_text(encoding="utf-8-sig")) if args.policy else {})
         exposure(result, data, json.loads(args.sources.read_text(encoding="utf-8-sig")) if args.sources else {})
+        if args.parse_cache:
+            cache.save()
         if args.graph:
             with args.graph.open("x", encoding="utf8") as stream:
                 json.dump(graphs[1], stream, sort_keys=True)
-    except (OSError, ValueError, TypeError, AttributeError, RecursionError, AssertionError, ET.ParseError):
+    except (KeyError, OSError, ValueError, TypeError, AttributeError, RecursionError, AssertionError, ET.ParseError):
         parser.error("Check UTF-8 builds, unique routes, local sitemap, policy and weights.")
     return result, args.format
 

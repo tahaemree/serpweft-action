@@ -78,6 +78,9 @@ def _write_site(folder, *, broken=False):
 
 
 def _run_review(before, after, *, graph_path, policy_path, weights_path, sources_path, deployment_path):
+    captured = json.loads(deployment_path.read_text(encoding="utf8"))
+    captured["/"]["html"] = (after / "index.html").read_text(encoding="utf8")
+    deployment_path.write_text(json.dumps(captured), encoding="utf8")
     result, _ = analyze(
         [
             f"--before={before}",
@@ -158,12 +161,6 @@ def run():
                 {
                     "/": {
                         "status": 200,
-                        "html": (
-                            '<!doctype html><html lang="en"><head>'
-                            "<title>Catalog</title>"
-                            f'<link rel="canonical" href="{BASE}">'
-                            "</head><body><h1>Catalog</h1></body></html>"
-                        ),
                     },
                     "/products/1.html": {"status": 200},
                     "/products/2.html": {"status": 200},
@@ -223,6 +220,8 @@ def main(argv=None):
     if args.json:
         print(json.dumps(data, indent=2))
         return 0
+    if getattr(sys.stdout, "encoding", None) and sys.stdout.encoding.lower() not in ("utf-8", "utf8") and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     key = "summary_details" if args.show_details else "summary_default"
     mode = "show-details: true" if args.show_details else "show-details: false"
     print(f"=== BEFORE FIX ({mode}) ===\n")
