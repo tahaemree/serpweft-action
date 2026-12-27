@@ -7,7 +7,7 @@ Catch accidental noindex directives, lost pages, canonical changes and structure
 Add this step after building the baseline and candidate in the same job. Use `permissions: contents: read` for checkout. Pin a reviewed commit SHA in production.
 
 ```yaml
-- uses: tahaemree/serpweft-action@v1.0.0
+- uses: tahaemree/serpweft-action@v1.1.0
   id: seo
   with:
     before: baseline/dist
@@ -25,7 +25,7 @@ Start in reporting mode. Remove the last line to block on any regression. Missin
 | `weights` | Local JSON mapping relative HTML filenames to nonnegative weights, e.g. `{"index.html": 10}` |
 | `max-affected` | Additional limit on pages with changed SEO signals, including improvements. Does not suppress other findings. |
 
-The job summary contains counts only. Read `steps.seo.outputs.regressions` and `affected-pages` or use the absolute paths `report` (JSON) and `sarif` (SARIF 2.1.0 with candidate-relative paths) in a later step with `if: always()`. Invalid input may leave outputs unset. No report is uploaded automatically.
+The job summary contains counts and optional aggregate traffic share. Read `steps.seo.outputs.regressions` and `affected-pages` or use the absolute paths `report` (JSON) and `sarif` (SARIF 2.1.0 with workspace-relative paths for builds inside the checkout) in a later step with `if: always()`. Invalid input may leave outputs unset. No report is uploaded automatically.
 
 ## Türkçe
 
@@ -33,4 +33,12 @@ Aynı işte eski ve yeni HTML çıktısını oluşturup örnekteki klasörleri v
 
 ## Maintenance
 
-The parser and comparison logic are adapted from [SerpWeft v3.1.0](https://github.com/tahaemree/serpweft/tree/v3.1.0) under the included MIT license. Review engine changes against the upstream comparison tests. CI exercises clean, blocked, advisory and invalid builds. Release tested main commits with immutable semantic version tags. See [security guidance](SECURITY.md).
+The parser and comparison logic are adapted from [SerpWeft v3.5.0](https://github.com/tahaemree/serpweft/tree/v3.5.0) under the included MIT license. Review engine changes against the upstream comparison tests. CI exercises clean, blocked, advisory and invalid builds. Release tested main commits with immutable semantic version tags. See [security guidance](SECURITY.md).
+
+## Advanced review
+
+Use `check-links: 'true'` only on complete sites. Use `exclude` for newline-separated file globs. Set `max-risk-share` between 0 and 1 with `weights` to limit changes by matched traffic. `at-risk-share` is empty without weights. `format` selects the `artifact` output (json or sarif). The original two paths remain available. Sitemaps may be flat indexes of local sibling XML files. Long titles, heading order and language checks are heuristics. SARIF locations identify pages, not exact markup lines.
+
+On trusted main builds you can explicitly upload `steps.seo.outputs.sarif` via github/codeql-action/upload-sarif with security-events write permission. Never give that permission to arbitrary build scripts. Our smoke test uploads a clean synthetic report only.
+
+Tam site çıktılarında `check-links` kullanın. Trafik payı yalnızca ağırlığı eşleşen dosyaları kapsar. Dosya isimlerini ve trafik verilerini paylaşmadan önce raporu kontrol edin.

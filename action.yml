@@ -28,7 +28,25 @@ inputs:
   fail-on-regression:
     description: Fail on findings (true or false). Invalid inputs always fail.
     default: 'true'
+  max-risk-share:
+    description: Maximum changed fraction of matched weights (0 to 1)
+    default: ''
+  exclude:
+    description: One relative file glob per line
+    default: ''
+  check-links:
+    description: Check internal links on complete snapshots
+    default: 'false'
+  format:
+    description: Preferred artifact (json or sarif)
+    default: json
 outputs:
+  artifact:
+    description: Selected report path
+    value: ${{ steps.review.outputs.artifact }}
+  at-risk-share:
+    description: Fraction of matched traffic on changed pages or empty without weights
+    value: ${{ steps.review.outputs.at-risk-share }}
   regressions:
     description: Number of regression findings
     value: ${{ steps.review.outputs.regressions }}
@@ -47,6 +65,10 @@ runs:
     - id: review
       shell: bash
       env:
+        RISK: ${{ inputs.max-risk-share }}
+        EXCLUDE: ${{ inputs.exclude }}
+        LINKS: ${{ inputs.check-links }}
+        FORMAT: ${{ inputs.format }}
         BEFORE: ${{ inputs.before }}
         AFTER: ${{ inputs.after }}
         BASE: ${{ inputs.base }}
