@@ -14,8 +14,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - run: python -S -m unittest test_offline
       - run: |
           mkdir old new
+          echo '{"index.html": 20}' > weights.json
           echo '<title>Example</title>' | tee old/index.html new/index.html
           echo 'raise RuntimeError()' > json.py
       - uses: ./
@@ -34,6 +36,11 @@ jobs:
       - uses: ./
         id: warning
         with:
+          weights: weights.json
+          format: sarif
+          max-risk-share: '0.3'
+          check-links: 'true'
+          exclude: 'drafts/*'
           before: old
           after: new
           base: https://example.org/
@@ -50,8 +57,36 @@ jobs:
           REPORT: ${{ steps.warning.outputs.report }}
           SARIF: ${{ steps.blocked.outputs.sarif }}
         run: |
+          test '${{ steps.warning.outputs.at-risk-share }}' = '1.0'
+          test '${{ steps.warning.outputs.artifact }}' = '${{ steps.warning.outputs.sarif }}'
           test '${{ steps.blocked.outcome }}' = failure
           test '${{ steps.invalid.outcome }}' = failure
           test '${{ steps.warning.outputs.affected-pages }}' = 1
           jq -e '.regressions | any(.code == "noindex")' "$REPORT"
           jq -e '.runs[0].results | any(.ruleId == "noindex")' "$SARIF"
+  sarif-smoke:
+    if: github.event_name == 'push'
+    needs: review
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir old new
+          echo '<title>Example</title>' | tee old/index.html new/index.html
+      - uses: ./
+        id: clean
+        with:
+          before: old
+          after: new
+          base: https://example.org/
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          sarif_file: ${{ steps.clean.outputs.sarif }}
+          category: serpweft-self-test
