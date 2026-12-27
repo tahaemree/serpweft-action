@@ -7,7 +7,7 @@ Catch accidental noindex directives, lost pages, canonical changes and structure
 Add this step after building the baseline and candidate in the same job. Use `permissions: contents: read` for checkout. Pin a reviewed commit SHA in production.
 
 ```yaml
-- uses: tahaemree/serpweft-action@v1.1.0
+- uses: tahaemree/serpweft-action@v2.0.2
   id: seo
   with:
     before: baseline/dist
@@ -16,7 +16,7 @@ Add this step after building the baseline and candidate in the same job. Use `pe
     fail-on-regression: 'false'
 ```
 
-Start in reporting mode. Remove the last line to block on any regression. Missing or invalid builds always fail. A change may be intentional, so inspect the report before updating the baseline. This does not execute JavaScript or check live Google rankings.
+Start in reporting mode. Remove the last line to block on error-level regressions. Missing or invalid builds always fail. A change may be intentional, so inspect the report before updating the baseline. This does not execute JavaScript or check live Google rankings.
 
 | Optional input | Meaning |
 | --- | --- |
@@ -52,3 +52,13 @@ See the [engine guide](https://github.com/tahaemree/serpweft/blob/v4.3.0/README.
 ### Redirect evidence in 2.0.1
 
 Require an observed HTTP 200 before accepting a permanent redirect. Missing status retains the removed page and adds redirect_unverified. Supply same-origin paths for locations. Includes 50 synthetic deployment cases.
+
+### Recommended policy
+
+Use `profile: balanced` for advisory title, description length and heading-order findings. Keep strict for compatibility. To grant a temporary exception, set `policy: .github/seo-policy.json` and protect that file with code review.
+
+```json
+{"rules":{"long_title":"warn"},"exceptions":[{"code":"noindex","path":"preview/*.html","owner":"web","reason":"Private preview section","expires":"2026-01-31"}]}
+```
+
+The example has expired. Supply the real expiry date. All paths are local runner paths. Keep private weights out of fork PRs. For reproducible installs replace the example tag with the release commit SHA.
