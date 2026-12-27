@@ -61,6 +61,9 @@ inputs:
   sitemap-coverage:
     description: Offline verifier sitemap-coverage option
     default: 'false'
+  show-details:
+    description: Include suppressed rule counts and sanitized URL/source hints in the step summary (true or false)
+    default: 'false'
 outputs:
   artifact:
     description: Selected report path
@@ -93,6 +96,7 @@ runs:
         HEADERS: ${{ inputs.headers }}
         SOURCES: ${{ inputs.sources }}
         SITEMAP_COVERAGE: ${{ inputs.sitemap-coverage }}
+        SHOW_DETAILS: ${{ inputs.show-details }}
         RISK: ${{ inputs.max-risk-share }}
         EXCLUDE: ${{ inputs.exclude }}
         LINKS: ${{ inputs.check-links }}

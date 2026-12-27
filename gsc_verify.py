@@ -11,21 +11,70 @@ from fnmatch import fnmatchcase
 import sys
 from collections import defaultdict
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
-from gsc_page import inspect_markup
-
-
-def normalize_url(url):
-    parts = urlsplit(url)
-    path = quote(parts.path, safe="/%:@!$&'()*+,;=-._~")
-    def escape(match):
-        c = chr(int(match[1], 16))
-        return c if re.fullmatch("[A-Za-z0-9._~-]", c) else "%" + match[1].upper()
-    return parts._replace(path=re.sub(r"%([a-fA-F0-9]{2})", escape, path)).geturl()
+from gsc_page import inspect_markup, normalize_url
 
 
-def scan(folder, base, style="file", exclude=(), cache=None, graph=None):
+def _resolve_entrypoints(base, entrypoints=None):
+    base = normalize_url(base)
+    if entrypoints is None:
+        return [base]
+    resolved = []
+    for entry in entrypoints:
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError("Invalid entrypoint")
+        target = normalize_url(urljoin(base, entry.strip()))
+        parts = urlsplit(target)
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.query
+            or parts.fragment
+            or not target.startswith(base)
+        ):
+            raise ValueError("Entrypoint outside base")
+        resolved.append(target)
+    return list(dict.fromkeys(resolved))
+
+
+def _validate_source_path(path):
+    if (
+        not isinstance(path, str)
+        or not path
+        or path != path.strip()
+        or "\\" in path
+        or ":" in path
+        or not path.isprintable()
+        or any(part in ("", ".", "..") for part in path.split("/"))
+        or re.search(r"%(?:2f|5c)", path, re.I)
+    ):
+        raise ValueError("Invalid source path")
+    decoded = unquote(path)
+    if (
+        "\\" in decoded
+        or ":" in decoded
+        or not decoded.isprintable()
+        or any(part in ("", ".", "..") for part in decoded.split("/"))
+    ):
+        raise ValueError("Invalid source path")
+    return path
+
+
+def scan(
+    folder,
+    base,
+    style="file",
+    exclude=(),
+    cache=None,
+    graph=None,
+    entrypoints=None,
+    reachability=None,
+):
+    base = normalize_url(base)
+    configured_entrypoints = (
+        _resolve_entrypoints(base, entrypoints) if graph is not None else None
+    )
     routes = set()
     issues = {}
     shared = defaultdict(list)
@@ -43,7 +92,7 @@ def scan(folder, base, style="file", exclude=(), cache=None, graph=None):
             continue
         if style != "file" and route.endswith(".html"):
             route = route[:-5] + ("/" if style == "directory" else "")
-        url = base + quote(route)
+        url = normalize_url(base + quote(route))
         if url in routes:
             raise ValueError("duplicate route")
         routes.add(url)
@@ -111,13 +160,28 @@ def scan(folder, base, style="file", exclude=(), cache=None, graph=None):
                     graph[target]["sources"].append(source)
                 else:
                     entry["broken"].append(target)
+        starts = [u for u in configured_entrypoints if u in graph]
+        missing_starts = [u for u in configured_entrypoints if u not in graph]
+        configured_set = set(configured_entrypoints)
         reached = set()
-        queue = [base] if base in graph else []
+        queue = list(starts)
         while queue:
             current = queue.pop()
             if current not in reached:
                 reached.add(current)
                 queue.extend(t for t in graph[current]["targets"] if t in graph)
+        if reachability is not None:
+            reachability.clear()
+            reachability.update(
+                {
+                    "complete": bool(starts),
+                    "entrypoints": list(configured_entrypoints),
+                    "matched_entrypoints": starts,
+                    "missing_entrypoints": missing_starts,
+                    "reached_pages": len(reached),
+                    "total_pages": len(graph),
+                }
+            )
         for codes in issues.values():
             url = codes["_meta"]["url"]
             if reached and url not in reached and graph[url]["sources"]:
@@ -126,7 +190,7 @@ def scan(folder, base, style="file", exclude=(), cache=None, graph=None):
             if entry["broken"]:
                 codes["broken_internal_link"] = len(entry["broken"])
                 codes["_meta"]["broken"] = entry["broken"]
-            if url != base and not entry["sources"]:
+            if url not in configured_set and not entry["sources"]:
                 codes["orphan_page"] = 1
     return issues
 
@@ -161,6 +225,21 @@ def compare(before, after):
                         "file": path,
                         "code": "schema_types_removed",
                         "types": sorted(lost),
+                    }
+                )
+            old_merchant = (old.get("_meta", {}).get("products") or {}).get(
+                "merchant", 0
+            )
+            new_merchant = (new.get("_meta", {}).get("products") or {}).get(
+                "merchant", 0
+            )
+            if old_merchant > new_merchant:
+                changes["regressions"].append(
+                    {
+                        "file": path,
+                        "code": "product_offers_removed",
+                        "before": old_merchant,
+                        "after": new_merchant,
                     }
                 )
             if "noindex" in old and "noindex" not in new:
@@ -209,6 +288,7 @@ def _sitemap_root(path):
 
 def sitemap_issues(path, pages, base, complete=False):
     """One local urlset or a flat index of sibling XML files. Never fetch URLs."""
+    base = normalize_url(base)
     root = _sitemap_root(path)
     namespace = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
     if root.tag in ("sitemapindex", namespace + "sitemapindex"):
@@ -219,7 +299,10 @@ def sitemap_issues(path, pages, base, complete=False):
         size = path.stat().st_size
         combined = ET.Element("urlset")
         for child in children:
-            loc = (child.findtext("{*}loc") or "").strip()
+            raw_loc = (child.findtext("{*}loc") or "").strip()
+            if not raw_loc:
+                raise ValueError
+            loc = normalize_url(raw_loc)
             name = loc.removeprefix(base)
             if not loc.startswith(base) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.xml", name) or name in seen:
                 raise ValueError
@@ -247,14 +330,12 @@ def sitemap_issues(path, pages, base, complete=False):
         raise ValueError
     seen = set()
     for i, node in enumerate(entries, 1):
-        url = (node.findtext("{*}loc") or "").strip()
-        if not url or not url.startswith(base):
+        raw_url = (node.findtext("{*}loc") or "").strip()
+        if not raw_url:
             raise ValueError
-        url = re.sub(
-            r"%[0-9a-fA-F]{2}",
-            lambda m: m.group().upper(),
-            quote(url, safe=":/%?&=+#@"),
-        )
+        url = normalize_url(raw_url)
+        if not url.startswith(base):
+            raise ValueError
         if url in seen:
             yield {"entry": i, "code": "sitemap_duplicate_loc"}
             continue
@@ -372,8 +453,11 @@ def sarif(result, prefix=""):
         message = "Review " + code.replace("_", " ") + " " + issue.get("target", issue.get("url", ""))
         item = {"ruleId": code, "message": {"text": message},
                 "level": issue.get("level", "error" if code in ("noindex", "removed_page", "sitemap_noindex") else "warning")}
+        if "source" in issue:
+            _validate_source_path(issue["source"])
         if name:
-            uri = quote(issue.get("source", prefix + name))
+            source_path = issue["source"] if "source" in issue else prefix + name
+            uri = quote(_validate_source_path(source_path))
             item["locations"] = [{"physicalLocation": {"artifactLocation": {"uri": uri}, "region": {"startLine": 1 if "source" in issue else issue.get("line", 1)}}}]
             item["partialFingerprints"] = {"primaryLocationLineHash":
                 hashlib.sha256((code + ":" + uri + issue.get("target", "")).encode()).hexdigest()[:32]}
@@ -383,11 +467,10 @@ def sarif(result, prefix=""):
 
 
 def exposure(result, data, sources):
-    if not isinstance(sources, dict) or any(
-        not isinstance(s, str) or not s or s.startswith("/") or "\\\\" in s
-        or ":" in s or ".." in s.split("/") or not s.isprintable() for s in sources.values()
-    ):
+    if not isinstance(sources, dict) or not all(isinstance(k, str) for k in sources):
         raise ValueError("Invalid source path")
+    for s in sources.values():
+        _validate_source_path(s)
     affected = set()
     for item in result["regressions"]:
         name = item.get("file")
@@ -423,6 +506,12 @@ def analyze(argv=None, focus=None):
     parser.add_argument("--sources", type=Path)
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--graph", type=Path, help="Check internal links and create a new local graph JSON")
+    parser.add_argument(
+        "--entrypoint",
+        action="append",
+        default=None,
+        help="Graph reachability start URL or relative path under --base, repeatable",
+    )
     parser.add_argument("--before", type=Path, required=True)
     parser.add_argument("--after", type=Path, required=True)
     parser.add_argument(
@@ -453,6 +542,8 @@ def analyze(argv=None, focus=None):
         parser.error("A risk limit needs weights and a share in [0,1].")
     if args.max_affected is not None and args.max_affected < 0:
         parser.error("Use a non-negative page count.")
+    if args.entrypoint is not None and not args.graph:
+        parser.error("Supply --graph for entrypoint checks.")
     try:
         base = urlsplit(args.base)
         if (
@@ -466,15 +557,38 @@ def analyze(argv=None, focus=None):
             parser.error("Use a public HTTP(S) base URL ending in /.")
         if args.before.samefile(args.after):
             parser.error("Provide two different build directories.")
+        norm_base = normalize_url(args.base)
         cache = {}
         graphs = [{}, {}] if args.graph else [None, None]
+        reachabilities = [{}, {}] if args.graph else [None, None]
         old, new = [
-            scan(p, args.base, args.url_style, args.exclude, cache, graph)
-            for p, graph in zip((args.before, args.after), graphs)
+            scan(
+                p,
+                args.base,
+                args.url_style,
+                args.exclude,
+                cache,
+                graph,
+                args.entrypoint,
+                reach,
+            )
+            for p, graph, reach in zip(
+                (args.before, args.after), graphs, reachabilities
+            )
         ]
         result = compare(old, new)
+        if args.graph:
+            result["reachability"] = reachabilities[1]
+            if not reachabilities[1]["complete"]:
+                target = ", ".join(reachabilities[1]["entrypoints"]) or norm_base
+                result["regressions"].append(
+                    {"code": "graph_reachability_incomplete", "target": target}
+                )
         if focus is not None:
-            matches = [key for key, page in new.items() if page["_meta"]["url"] == focus]
+            norm_focus = normalize_url(focus)
+            matches = [
+                key for key, page in new.items() if page["_meta"]["url"] == norm_focus
+            ]
             if len(matches) != 1:
                 raise ValueError
             result["focus"] = {"url": focus, "file": matches[0]}
