@@ -413,7 +413,7 @@ def exposure(result, data, sources):
         info.update({k: data.get(k) for k in ("returned_clicks", "through", "capped")})
 
 
-def analyze():
+def analyze(argv=None, focus=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-risk-share", type=float, help="Maximum changed share of matched weights (0-1)")
     for field in ("deployment", "redirects", "headers"):
@@ -448,7 +448,7 @@ def analyze():
         help="Local JSON mapping relative HTML paths to nonnegative weights",
     )
     parser.add_argument("--format", choices=("json", "sarif"), default="json")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.max_risk_share is not None and (not args.weights or not 0 <= args.max_risk_share <= 1):
         parser.error("A risk limit needs weights and a share in [0,1].")
     if args.max_affected is not None and args.max_affected < 0:
@@ -473,6 +473,11 @@ def analyze():
             for p, graph in zip((args.before, args.after), graphs)
         ]
         result = compare(old, new)
+        if focus is not None:
+            matches = [key for key, page in new.items() if page["_meta"]["url"] == focus]
+            if len(matches) != 1:
+                raise ValueError
+            result["focus"] = {"url": focus, "file": matches[0]}
         data = json.loads(args.weights.read_text(encoding="utf-8-sig")) if args.weights else None
         result["impact"] = impact(old, new, data.get("weights", data) if data is not None else None)
         if (
