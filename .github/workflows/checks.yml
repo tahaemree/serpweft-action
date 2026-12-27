@@ -1,0 +1,57 @@
+name: Checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  review:
+    name: Action quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir old new
+          echo '<title>Example</title>' | tee old/index.html new/index.html
+          echo 'raise RuntimeError()' > json.py
+      - uses: ./
+        id: clean
+        with: &builds
+          before: old
+          after: new
+          base: https://example.org/
+      - run: |
+          test '${{ steps.clean.outputs.regressions }}' = 0
+          echo '<meta name="robots" content="noindex">' >> new/index.html
+      - uses: ./
+        id: blocked
+        continue-on-error: true
+        with: *builds
+      - uses: ./
+        id: warning
+        with:
+          before: old
+          after: new
+          base: https://example.org/
+          fail-on-regression: 'false'
+      - uses: ./
+        id: invalid
+        continue-on-error: true
+        with:
+          before: old
+          after: missing
+          base: https://example.org/
+          fail-on-regression: 'false'
+      - env:
+          REPORT: ${{ steps.warning.outputs.report }}
+          SARIF: ${{ steps.blocked.outputs.sarif }}
+        run: |
+          test '${{ steps.blocked.outcome }}' = failure
+          test '${{ steps.invalid.outcome }}' = failure
+          test '${{ steps.warning.outputs.affected-pages }}' = 1
+          jq -e '.regressions | any(.code == "noindex")' "$REPORT"
+          jq -e '.runs[0].results | any(.ruleId == "noindex")' "$SARIF"

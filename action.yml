@@ -1,0 +1,58 @@
+name: SerpWeft SEO Review
+description: Compare two existing public HTML builds offline using Python 3.11+
+branding:
+  icon: layers
+  color: green
+inputs:
+  before:
+    description: Baseline build directory
+    required: true
+  after:
+    description: Candidate build directory
+    required: true
+  base:
+    description: Public base URL with trailing slash
+    required: true
+  sitemap:
+    description: Optional candidate urlset
+    default: ''
+  weights:
+    description: Optional private JSON mapping HTML file names to weights
+    default: ''
+  max-affected:
+    description: Optional review threshold
+    default: ''
+  url-style:
+    description: file, strip-html or directory
+    default: file
+  fail-on-regression:
+    description: Fail on findings (true or false). Invalid inputs always fail.
+    default: 'true'
+outputs:
+  regressions:
+    description: Number of regression findings
+    value: ${{ steps.review.outputs.regressions }}
+  affected-pages:
+    description: Pages with changed SEO signals
+    value: ${{ steps.review.outputs.affected-pages }}
+  report:
+    description: Absolute JSON report path on this runner
+    value: ${{ steps.review.outputs.report }}
+  sarif:
+    description: Absolute SARIF report path on this runner
+    value: ${{ steps.review.outputs.sarif }}
+runs:
+  using: composite
+  steps:
+    - id: review
+      shell: bash
+      env:
+        BEFORE: ${{ inputs.before }}
+        AFTER: ${{ inputs.after }}
+        BASE: ${{ inputs.base }}
+        MAP: ${{ inputs.sitemap }}
+        WEIGHTS: ${{ inputs.weights }}
+        MAX: ${{ inputs.max-affected }}
+        STYLE: ${{ inputs.url-style }}
+        FAIL: ${{ inputs.fail-on-regression }}
+      run: python -I -B "$GITHUB_ACTION_PATH/review.py"
