@@ -394,6 +394,10 @@ def render_summary(
     else:
         lines.append("| Traffic share | Not supplied |")
 
+    if blocking:
+        lines.extend(["", "### Verification and rollback", "",
+                      "Rebuild the affected template and a sibling route. Compare the same baseline. "
+                      "If the issue is already live, revert the scoped change and recheck the deployed URL."])
     lines.extend(["", "### Next steps", ""])
     if blocking > 0:
         lines.append(
@@ -528,6 +532,7 @@ def main():
     for option, key in (
         ("profile", "PROFILE"),
         ("policy", "POLICY"),
+        ("device", "DEVICE"),
         ("deployment", "DEPLOYMENT"),
         ("redirects", "REDIRECTS"),
         ("headers", "HEADERS"),

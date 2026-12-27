@@ -46,6 +46,9 @@ inputs:
   policy:
     description: Offline verifier policy option
     default: ''
+  device:
+    description: Optional capture device label (mobile or desktop)
+    default: ''
   deployment:
     description: Offline verifier deployment option
     default: ''
@@ -91,6 +94,7 @@ runs:
       env:
         PROFILE: ${{ inputs.profile }}
         POLICY: ${{ inputs.policy }}
+        DEVICE: ${{ inputs.device }}
         DEPLOYMENT: ${{ inputs.deployment }}
         REDIRECTS: ${{ inputs.redirects }}
         HEADERS: ${{ inputs.headers }}
