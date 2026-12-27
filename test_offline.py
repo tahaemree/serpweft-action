@@ -172,3 +172,18 @@ class Offline(unittest.TestCase):
         pages = self.build(index='<script type="application/ld+json">{"@type":"Product","offers":{}}</script>')
         self.assertIn("product_image_missing", pages["index.html"])
         self.assertIn("product_price_missing", pages["index.html"])
+
+    def test_missing_status_and_route_separators(self):
+        import gsc_deployment as d
+        from types import SimpleNamespace
+        pages = self.build(index="new")
+        path = self.root / "evidence.json"
+        args = SimpleNamespace(before=self.root, after=self.root, deployment=path, redirects=None, headers=None)
+        path.write_text(json.dumps({"/": {"status": None}}))
+        result = compare(pages, pages)
+        d.check(args, result, pages, pages)
+        self.assertEqual(result["evidence"]["status_observed"], 0)
+        for route in ("/bad\\path", "/bad\tpath"):
+            path.write_text(json.dumps({route: {"status": 200}}))
+            with self.assertRaises(ValueError):
+                d.check(args, compare(pages, pages), pages, pages)
