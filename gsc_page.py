@@ -49,12 +49,16 @@ class _Page(HTMLParser):
         self.invalid_json = 0
         self.untyped_json = 0
         self.schema_types = set()
+        self.product_issues = set()
         self.capture = None
         self.parts = []
         self.base = None
         self.ignored = []
         self.robots = []
         self.links = set()
+        self.lines = {}
+        self.outside_head = False
+        self.bad_head = False
         self.alternates = []
         self.language = None
         self.heading_level = 0
@@ -66,6 +70,17 @@ class _Page(HTMLParser):
         if self.ignored:
             return
         a = {key: value or "" for key, value in attrs}
+        line = self.getpos()[0]
+        if tag == "body":
+            self.outside_head = True
+        if tag == "link" and "canonical" in a.get("rel", "").lower().split():
+            self.lines["canonical_differs"] = line
+            if self.outside_head:
+                self.bad_head = True
+                self.lines["canonical_outside_head"] = line
+                return
+        if tag == "title":
+            self.lines["long_title"] = line
         if tag == "html":
             self.language = a.get("lang", "").strip()
         if re.fullmatch("h[1-6]", tag):
@@ -82,6 +97,8 @@ class _Page(HTMLParser):
             if name == "description":
                 self.descriptions.append(content)
             if name in {"robots", "googlebot"}:
+                if {"noindex", "none"} & set(re.split(r"[,\s]+", content.lower())):
+                    self.lines["noindex"] = line
                 self.robots.append((name, content.lower()))
                 self.noindex |= bool(
                     {"noindex", "none"} & set(re.split(r"[,\s]+", content.lower()))
@@ -113,6 +130,8 @@ class _Page(HTMLParser):
             if tag == self.ignored[-1]:
                 self.ignored.pop()
             return
+        if tag == "head":
+            self.outside_head = True
         if tag != self.capture:
             return
         text = "".join(self.parts).strip()
@@ -136,6 +155,15 @@ class _Page(HTMLParser):
                         if not valid:
                             self.untyped_json += 1
                         self.schema_types.update(valid)
+                        if "Product" in valid:
+                            if not entity.get("image"):
+                                self.product_issues.add("product_image_missing")
+                            offers = entity.get("offers", [])
+                            for offer in offers if isinstance(offers, list) else [offers]:
+                                if not isinstance(offer, dict) or not any(
+                                    offer.get(k) is not None for k in ("price","lowPrice","priceSpecification","@id")
+                                ):
+                                    self.product_issues.add("product_price_missing")
             except (ValueError, RecursionError):
                 self.invalid_json += 1
         elif tag == "title":
@@ -172,6 +200,8 @@ def inspect_markup(page_url, html, include_metadata=False, *, full_metadata=Fals
             add("hreflang_invalid", "Review duplicate or invalid alternate declarations.")
         else:
             alternates[language] = target._replace(fragment="").geturl()
+    if page.bad_head:
+        add("canonical_outside_head", "Move canonical links into the document head.")
     if page.noindex:
         add(
             "noindex",
@@ -217,6 +247,8 @@ def inspect_markup(page_url, html, include_metadata=False, *, full_metadata=Fals
     ]:
         if len(values) != 1 or not values[0]:
             add(key + "_review", advice)
+    for code in sorted(page.product_issues):
+        add(code, "Check product eligibility and referenced offers in the rendered document.")
     if page.untyped_json:
         add(
             "json_ld_type_review",
@@ -255,6 +287,7 @@ def inspect_markup(page_url, html, include_metadata=False, *, full_metadata=Fals
             except ValueError:
                 continue
     return {
+        **({"lines": page.lines} if full_metadata else {}),
         **({"metadata": metadata} if include_metadata else {}),
         "findings": findings,
         "counts": {
