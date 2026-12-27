@@ -117,6 +117,33 @@ class Offline(unittest.TestCase):
         self.build(index="Home", a='<a href="/b.html">', b='<a href="/a.html">')
         self.assertIn("unreachable_page", scan(self.root, BASE, graph={})["a.html"])
 
+    def test_catalog_matrix(self):
+        import gsc_deployment as d
+        from types import SimpleNamespace
+        path = self.root / "events.json"
+        args = SimpleNamespace(before=self.root, after=self.root, deployment=path, redirects=None, headers=None)
+        pages = self.build(**{slug:"ok" for slug in ("a","b","c","d","e")})
+        for name in pages:
+            url = "/" + name
+            for row, code in [
+                ({"status":200},None), ({"robots":"index,follow"},None),
+                ({"status":404},"http_error"), ({"status":500},"http_error"),
+                ({"robots":"Googlebot: NOINDEX"},"header_noindex"),
+                ({"robots":"none"},"header_noindex"),
+                ({"status":301,"location":url},"redirect_loop"),
+                ({"status":308,"location":"/gone"},"redirect_bad_target"),
+                ({"status":302,"location":"/gone"},"temporary_redirect"),
+                ({"html":"<meta name=robots content=noindex>"},"render_noindex")]:
+                with self.subTest(name=name,row=row):
+                    path.write_text(json.dumps({url:row}))
+                    result = {"regressions":[]}
+                    d.check(args,result,pages,pages)
+                    codes = {r["code"] for r in result["regressions"]}
+                    if code:
+                        self.assertIn(code,codes)
+                    else:
+                        self.assertFalse(codes)
+
     def test_artifacts(self):
         import gsc_deployment as d
         from types import SimpleNamespace
@@ -131,6 +158,12 @@ class Offline(unittest.TestCase):
             d.check(args,result,old,new)
             self.assertEqual([x["code"] for x in result["regressions"] if x.get("file")=="old.html"], expected)
         path.write_text(json.dumps({"/":{"html":"<meta name=robots content=noindex>"}}))
+        saved = path.read_text()
+        path.write_text(json.dumps({"/old.html":{"status":301,"location":"/"}}))
+        result = compare(old,new)
+        d.check(args,result,old,new)
+        self.assertTrue({"removed_page","redirect_unverified"} <= {r["code"] for r in result["regressions"]})
+        path.write_text(saved)
         args.redirects = self.root/"_redirects"
         args.redirects.write_text("/a /b 301\n/b /a 301")
         result = compare(new,new)

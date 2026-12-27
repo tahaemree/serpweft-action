@@ -71,6 +71,8 @@ def check(args, result, old, new):
                 or item.keys() - {"status","location","robots","html"} or
                 not all(isinstance(v,str) for k,v in item.items() if k != "status")):
             raise ValueError
+        if "location" in item and (not item["location"].startswith("/") or item["location"].startswith("//")):
+            raise ValueError
         status = item.get("status")
         if status is not None and (type(status) is not int or not 100 <= status <= 599):
             raise ValueError
@@ -114,7 +116,9 @@ def check(args, result, old, new):
                 issue("redirect_chain")
             if status in (302,307):
                 issue("temporary_redirect")
-            if (target not in routes or dest.get("status",200) != 200
+            if target in routes and dest.get("status") is None:
+                issue("redirect_unverified")
+            elif (target not in routes or dest.get("status") != 200
                     or {"noindex","canonical_differs","multiple_canonicals"} & new[routes[target]].keys()
                     or re.search(r"\b(noindex|none)\b", dest.get("robots",""), re.I)):
                 issue("redirect_bad_target")
