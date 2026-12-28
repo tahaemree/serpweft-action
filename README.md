@@ -7,7 +7,7 @@ Catch accidental noindex directives, lost pages, canonical changes and structure
 Add this step after building the baseline and candidate in the same job. Use `permissions: contents: read` for checkout. Pin a reviewed commit SHA in production.
 
 ```yaml
-- uses: tahaemree/serpweft-action@v2.2.0
+- uses: tahaemree/serpweft-action@v2.3.0
   id: seo
   with:
     before: baseline/dist
@@ -74,3 +74,7 @@ As of v2.1.1, `status: null` in deployment JSON is unobserved, never a successfu
 ### Capture checks in v2.2
 
 Pair `deployment` with `device: mobile` or `device: desktop` to label rendered losses. Compare headers, refresh, indexing deadlines, titles, headings, language links, product offers and internal destinations with the static build. Balanced mode advises on navigation changes. Supply separate reports per device. Build evidence remains offline. Never restore untrusted parser caches in CI.
+
+## 2.3 verification
+
+Retain page numbers and language tags when checking rendered links. Use SERPWEFT_QUERY_KEYS=category,color only for public slugs. The verifier also flags misplaced metadata, scoped expiration dates and changed rendered titles or headings.
