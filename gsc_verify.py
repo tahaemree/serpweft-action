@@ -63,7 +63,10 @@ def _validate_source_path(path):
 
 class ParseCache(dict):
     """Trusted local, single-writer cache. Never load an untrusted PR artifact."""
-    def __init__(self,path):
+    def __init__(self,path,trust_stats=False):
+        self.trust_stats = trust_stats
+        self.stats = {}
+        self.next_stats = {}
         super().__init__()
         self.path=path
         self.used=set()
@@ -76,6 +79,8 @@ class ParseCache(dict):
             if stored.get("format")!="serpweft-parse-1":
                 raise ValueError("Not a parse cache")
             if stored["version"]==self.version:
+                if trust_stats:
+                    self.stats = stored.get("stats",{})
                 for url,digest,report,texts in stored["rows"]:
                     meta=report["metadata"]
                     meta["robots"]=[tuple(row) for row in meta["robots"]]
@@ -93,14 +98,14 @@ class ParseCache(dict):
 
     def save(self):
         import tempfile
-        if not self.dirty and len(self)==len(self.used) and self.path.exists():
+        if self.stats==self.next_stats and not self.dirty and len(self)==len(self.used) and self.path.exists():
             return
         rows=[[url,digest.hex(),report,texts] for (url,digest),(report,texts) in self.items()
               if (url,digest) in self.used]
         with tempfile.NamedTemporaryFile(mode="w",dir=self.path.parent,encoding="utf8",delete=False) as stream:
             tmp=Path(stream.name)
             try:
-                json.dump(dict(format="serpweft-parse-1",version=self.version,rows=rows),stream,default=sorted)
+                json.dump(dict(format="serpweft-parse-1",version=self.version,rows=rows,stats=self.next_stats),stream,default=sorted)
             except Exception:
                 stream.close()
                 tmp.unlink(missing_ok=True)
@@ -146,15 +151,31 @@ def scan(
         if url in routes:
             raise ValueError("duplicate route")
         routes.add(url)
-        raw = path.read_bytes()
-        key = (url, hashlib.sha256(",".join(sorted(query_keys())).encode()+b"\0"+raw).digest())
-        reusable = cache is not None and b"unavailable_after" not in raw.lower() and b"&#" not in raw
-        if reusable and key in cache:
-            report, texts = cache[key]
+        policy = ",".join(sorted(query_keys()))
+        fast = isinstance(cache,ParseCache) and cache.trust_stats
+        key = None
+        if fast:
+            st = path.stat()
+            identity = str(path.absolute())
+            signature = [st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_dev,st.st_ino,policy]
+            saved = cache.stats.get(identity)
+            if saved and saved[:-1]==signature:
+                key = (url,bytes.fromhex(saved[-1]))
+        if key is not None and key in cache:
+            report,texts = cache[key]
+            cache.next_stats[identity] = saved
         else:
-            report, texts = inspect_markup(url, raw.decode("utf-8-sig"), True, full_metadata=True)
-            if reusable:
-                cache[key] = (report, texts)
+            raw = path.read_bytes()
+            key = (url,hashlib.sha256(policy.encode()+b"\0"+raw).digest())
+            reusable = cache is not None and b"unavailable_after" not in raw.lower() and b"&#" not in raw
+            if reusable and key in cache:
+                report,texts = cache[key]
+            else:
+                report,texts = inspect_markup(url,raw.decode("utf-8-sig"),True,full_metadata=True)
+                if reusable:
+                    cache[key] = (report,texts)
+            if reusable and fast:
+                cache.next_stats[identity] = signature+[key[1].hex()]
         codes = {item["code"]: 1 for item in report["findings"]}
         counts = report["counts"]
         if "missing_alt" in codes:
@@ -265,6 +286,37 @@ def duplicates(pages, limit=20):
     ]
 
 
+def _tokens(parts):
+    return {s for s in re.findall(r"[^\W_]+", " ".join(parts).casefold()) if len(s)>2} - {
+        "the","and","for","ile","bir","için","from","your"
+    }
+
+
+def _intent(words):
+    groups = {"purchase":{"buy","price","shop","satın","fiyat","fiyatları"},
+              "research":{"guide","how","tutorial","nasıl","rehber","rehberi"},
+              "comparison":{"best","compare","versus","karşılaştırma","iyi"}}
+    return {k for k,v in groups.items() if words & v}
+
+
+def _content_advice(old,new):
+    for key in ("titles","headings","descriptions"):
+        a,b=(_tokens(meta.get(key,[])) for meta in (old,new))
+        if a and b and len(a & b)/len(a)<0.35:
+            yield key+"_topic_shift"
+        if key=="titles" and _intent(a) and _intent(b) and not _intent(a)&_intent(b):
+            yield "intent_shift"
+    title=_tokens(new.get("titles",[]))
+    headings=_tokens(new.get("headings",[]))
+    if title and headings and not title & headings and any(old.get(k)!=new.get(k) for k in ("titles","headings")):
+        yield "title_heading_mismatch"
+    left,right=(meta.get("_copy",{}) for meta in (old,new))
+    if left.get("words",0)>=50 and right.get("words",0)<left["words"]*0.6:
+        yield "copy_loss"
+    if left.get("anchors") and right.get("anchors") and not set(left["anchors"]) & set(right["anchors"]):
+        yield "anchor_text_shift"
+
+
 def compare(before, after):
     changes = {"regressions": [], "improvements": []}
     for path in sorted(before.keys() | after.keys()):
@@ -273,6 +325,10 @@ def compare(before, after):
             changes["regressions"].append({"file": path, "code": "removed_page"})
             continue
         if old:
+            for code in _content_advice(old.get("_meta",{}),new.get("_meta",{})):
+                changes.setdefault("content_advice",[]).append(dict(file=path,code=code))
+            if "duplicate_title" in new and "duplicate_title" not in old:
+                changes.setdefault("content_advice",[]).append(dict(file=path,code="competing_title"))
             lost = set(old.get("_meta", {}).get("schema_types", [])) - set(
                 new.get("_meta", {}).get("schema_types", [])
             )
@@ -417,7 +473,7 @@ def _comparable(pages):
     return {
         name: {
             **codes,
-            "_meta": {k: v for k, v in codes.get("_meta", {}).items() if k not in ("shared", "lines", "internal")},
+            "_meta": {k: v for k, v in codes.get("_meta", {}).items() if k not in ("shared", "lines", "internal","_copy")},
         }
         for name, codes in pages.items()
     }
@@ -461,7 +517,7 @@ def impact(old, new, weights=None):
     }
 
 
-HINTS = {"nofollow_only", "hreflang_missing", "render_link_loss", "render_h1_loss", "meta_refresh_review", "unavailable_after_invalid", "long_title", "long_description", "heading_level_skipped"}
+HINTS = {"generic_anchor_text", "uncrawlable_anchor", "render_resource_blocked", "render_title_changed", "render_h1_changed", "nofollow_only", "hreflang_missing", "render_link_loss", "render_h1_loss", "meta_refresh_review", "unavailable_after_invalid", "long_title", "long_description", "heading_level_skipped"}
 
 
 def apply_policy(result, pages, profile, policy):
@@ -556,6 +612,7 @@ def exposure(result, data, sources):
 def analyze(argv=None, focus=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-risk-share", type=float, help="Maximum changed share of matched weights (0-1)")
+    parser.add_argument("--trust-file-stats",action="store_true",help="Local iteration only. Recheck content before release.")
     parser.add_argument("--parse-cache",type=Path,help="Trusted private parse cache outside builds")
     parser.add_argument("--device", choices=("desktop", "mobile"))
     for field in ("deployment", "redirects", "headers"):
@@ -619,7 +676,9 @@ def analyze(argv=None, focus=None):
         norm_base = normalize_url(args.base)
         if args.parse_cache and any(args.parse_cache.resolve().is_relative_to(p.resolve()) for p in (args.before,args.after)):
             raise ValueError("Use a private cache outside builds")
-        cache = ParseCache(args.parse_cache) if args.parse_cache else {}
+        if args.trust_file_stats and not args.parse_cache:
+            raise ValueError("Specify --parse-cache")
+        cache = ParseCache(args.parse_cache,args.trust_file_stats) if args.parse_cache else {}
         graphs = [{}, {}] if args.graph else [None, None]
         reachabilities = [{}, {}] if args.graph else [None, None]
         old, new = [

@@ -24,8 +24,10 @@ def check_page(raw, dom, headers="", robots=""):
 class Capture(unittest.TestCase):
     def test_headers(self):
         page='<title>Example</title>'
-        self.assertIn("header_canonical_conflict",check_page(page,page,'/\n Link: </else>; rel="canonical"'))
+        self.assertNotIn("header_canonical_conflict",check_page(page,page,'/\n Link: </else>; rel="canonical"'))
         self.assertNotIn("header_canonical_conflict",check_page(page,page,'/\n Link: </>; rel=canonical'))
+        html = '<link rel="canonical" href="/">'
+        self.assertIn("header_canonical_conflict",check_page(html,html,'/\n Link: </else>; rel="nofollow canonical"'))
         self.assertIn("robots_blocks_noindex",check_page(page,page,'/\n X-Robots-Tag: noindex','User-agent: *\nDisallow: /'))
 
 class Render(unittest.TestCase):
