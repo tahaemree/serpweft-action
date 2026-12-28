@@ -7,7 +7,7 @@ Catch accidental noindex directives, lost pages, canonical changes and structure
 Add this step after building the baseline and candidate in the same job. Use `permissions: contents: read` for checkout. Pin a reviewed commit SHA in production.
 
 ```yaml
-- uses: tahaemree/serpweft-action@v2.3.0
+- uses: tahaemree/serpweft-action@v2.4.0
   id: seo
   with:
     before: baseline/dist
@@ -78,3 +78,7 @@ Pair `deployment` with `device: mobile` or `device: desktop` to label rendered l
 ## 2.3 verification
 
 Retain page numbers and language tags when checking rendered links. Use SERPWEFT_QUERY_KEYS=category,color only for public slugs. The verifier also flags misplaced metadata, scoped expiration dates and changed rendered titles or headings.
+
+## 2.4 review
+
+Read content_advice in the JSON report for topic and intent drift. Generic anchors, resource blocking and uncrawlable links are warnings in balanced mode. Canonical conflicts now distinguish HTTP-only declarations. Keep the content-verified default for CI.

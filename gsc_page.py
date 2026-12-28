@@ -210,6 +210,12 @@ class _Page(HTMLParser):
         self.outside_head = False
         self.bad_head = False
         self.misplaced = set()
+        self.anchor = None
+        self.weak_links = self.invalid_links = 0
+        self.copy_words = 0
+        self.in_code = False
+        self.anchor_words = set()
+        self.resources = set()
         self.alternates = []
         self.language = None
         self.heading_level = 0
@@ -233,6 +239,8 @@ class _Page(HTMLParser):
             if kind:
                 self.misplaced.add(kind)
                 self.lines[kind+"_outside_head"] = line
+        if tag in ("script","style"):
+            self.in_code = True
         if tag == "body":
             self.outside_head = True
         if tag == "link" and "canonical" in a.get("rel", "").lower().split():
@@ -251,6 +259,16 @@ class _Page(HTMLParser):
             self.heading_level = level
         if tag == "link" and "alternate" in a.get("rel", "").lower().split() and "hreflang" in a:
             self.alternates.append((a["hreflang"].lower(), a.get("href", "").strip()))
+        if tag == "a":
+            href=a.get("href","").strip()
+            self.invalid_links += bool((not href and "onclick" in a) or href.lower().startswith("javascript:"))
+            self.anchor = [a.get("aria-label","")] if href else None
+        if tag == "img" and self.anchor is not None:
+            self.anchor.append(a.get("alt",""))
+        if tag=="script" and a.get("src"):
+            self.resources.add(a["src"])
+        if tag=="link" and "stylesheet" in a.get("rel","").lower().split() and a.get("href"):
+            self.resources.add(a["href"])
         if tag == "a" and a.get("href"):
             self.links.add(a["href"])
             if not {"nofollow","ugc","sponsored"}.intersection(a.get("rel","").lower().split()):
@@ -290,6 +308,10 @@ class _Page(HTMLParser):
                 self.parts = []
 
     def handle_data(self, data):
+        if not self.ignored and not self.in_code and not self.capture:
+            self.copy_words += len(data.split())
+        if self.anchor is not None and not self.ignored:
+            self.anchor.append(data)
         if self.capture and not self.ignored:
             self.parts.append(data)
 
@@ -298,6 +320,14 @@ class _Page(HTMLParser):
             if tag == self.ignored[-1]:
                 self.ignored.pop()
             return
+        if tag in ("script","style"):
+            self.in_code = False
+        if tag=="a" and self.anchor is not None:
+            label=" ".join(" ".join(self.anchor).casefold().split()).strip(" .!›→")
+            self.anchor_words.update(label.split()[:12])
+            if label in {"click here","here","read more","learn more","more","buraya tıkla","devamı","daha fazla"}:
+                self.weak_links+=1
+            self.anchor=None
         if tag == "head":
             self.outside_head = True
         if tag != self.capture:
@@ -441,6 +471,10 @@ def inspect_markup(page_url, html, include_metadata=False, *, full_metadata=Fals
             alternates[language] = norm_target
     for kind in sorted(page.misplaced):
         add(kind+"_outside_head", "Move this metadata into the document head.")
+    if page.weak_links:
+        add("generic_anchor_text","Name the linked topic in the anchor or accessible label.")
+    if page.invalid_links:
+        add("uncrawlable_anchor","Use an href pointing to the linked page for navigation.")
     if page.bad_head:
         add("canonical_outside_head", "Move canonical links into the document head.")
     if page.noindex:
@@ -526,6 +560,15 @@ def inspect_markup(page_url, html, include_metadata=False, *, full_metadata=Fals
         },
     }
     if full_metadata:
+        metadata["_copy"] = {"words":page.copy_words,"anchors":sorted(page.anchor_words)[:128]}
+        metadata["resources"] = []
+        for raw in sorted(page.resources):
+            try:
+                asset=urlsplit(urljoin(urljoin(norm_page_url,page.base or ""),raw))
+                if asset.netloc==urlsplit(norm_page_url).netloc:
+                    metadata["resources"].append(asset.path)
+            except ValueError:
+                continue
         metadata["alternates"] = alternates
         metadata["products"] = {
             "total": page.product_count,

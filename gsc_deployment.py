@@ -125,17 +125,24 @@ def blocked(folder):
 def header_links(value, meta, seen):
     issues = set()
     for target, params in re.findall(r"<([^>]+)>([^<]*)",value):
-        rel = re.search(r"""(?:^|;)\s*rel\s*=\s*["']?([^;"', ]+)""",params,re.I)
-        if not rel or rel[1].lower() not in ("canonical","alternate"):
+        attrs = {k.lower(): (quoted or single or plain) for k,quoted,single,plain in
+                 re.findall(r""";\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;,\s]+))""",params)}
+        relations = attrs.get("rel","").lower().split()
+        lang = attrs.get("hreflang","").lower()
+        if "canonical" not in relations and not ("alternate" in relations and lang):
             continue
-        link = normalize_url(urljoin(meta["url"],target))
-        if rel[1].lower() == "canonical":
-            previous = seen.setdefault("canonical",link)
-            if previous != link or link != (meta.get("resolved_canonical") or meta["url"]):
+        try:
+            link = normalize_url(urljoin(meta["url"],target))
+            if urlsplit(link).scheme not in ("http","https") or not urlsplit(link).hostname:
+                raise ValueError
+        except ValueError:
+            issues.add("header_link_invalid")
+            continue
+        if "canonical" in relations:
+            if seen.setdefault("canonical",link) != link or (meta.get("resolved_canonical") or link) != link:
                 issues.add("header_canonical_conflict")
-        else:
-            lang = re.search(r"""(?:^|;)\s*hreflang\s*=\s*["']?([\w-]+)""",params,re.I)
-            if lang and seen.setdefault(lang[1].lower(),meta["alternates"].get(lang[1].lower(),link)) != link:
+        if "alternate" in relations and lang:
+            if seen.setdefault("lang:"+lang,meta["alternates"].get(lang,link)) != link:
                 issues.add("header_hreflang_conflict")
     return issues
 
@@ -184,6 +191,8 @@ def _has_render_content(html):
         return False
     stripped = re.sub(r"<!DOCTYPE[^>]*>", "", stripped, flags=re.I)
     stripped = re.sub(r"</?(?:html|head|body)(?:\s[^>]*)?>", "", stripped, flags=re.I)
+    if re.fullmatch(r"""\s*<(?:div|main)\s+[^>]*id\s*=\s*["']?(?:root|app|__next|__nuxt)["']?[^>]*>\s*</(?:div|main)>\s*""",stripped,re.I):
+        return False
     return bool(stripped.strip())
 
 
@@ -265,6 +274,17 @@ def check(args, result, old, new):
     for route, filename in routes.items():
         if _robots_disallowed(after_rules, route) and ("noindex" in new[filename] or _header_noindex(data.get(route,{}).get("robots",""))):
             findings.append({"code":"robots_blocks_noindex","file":filename})
+    for route, filename in routes.items():
+        meta = new[filename]["_meta"]
+        if any(_robots_disallowed(after_rules,asset) for asset in meta.get("resources",())):
+            findings.append({"code":"render_resource_blocked","file":filename})
+        canonical=meta.get("resolved_canonical")
+        if canonical and urlsplit(canonical).netloc==urlsplit(meta["url"]).netloc:
+            target=urlsplit(canonical).path or "/"
+            dest=data.get(target,{})
+            if ((dest.get("status") or 0)>=300 or _header_noindex(dest.get("robots",""))
+                    or (target in routes and "noindex" in new[routes[target]] and target!=route)):
+                findings.append({"code":"canonical_target_unavailable","file":filename})
     renders = {}
     for path, row in data.items():
         if "html" in row and path in routes:
@@ -307,6 +327,8 @@ def check(args, result, old, new):
                     if report["metadata"][key] != page["_meta"][key]:
                         issue("render_" + key + "_mismatch")
                 for finding in report["findings"]:
+                    if finding["code"]=="noindex" and "noindex" not in page and _robots_disallowed(after_rules,path) and not _header_noindex(row.get("robots","")):
+                        issue("robots_blocks_noindex")
                     if finding["code"] in ("noindex","invalid_json_ld","canonical_differs","multiple_canonicals","canonical_outside_head","meta_refresh_instant","unavailable_after_expired") and finding["code"] not in page:
                         issue("render_" + finding["code"])
         if status not in (301,302,307,308):
