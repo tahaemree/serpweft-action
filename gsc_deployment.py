@@ -122,6 +122,38 @@ def blocked(folder):
     return _global_blocked(_robots_rules(folder))
 
 
+def header_links(value, meta, seen):
+    issues = set()
+    for target, params in re.findall(r"<([^>]+)>([^<]*)",value):
+        rel = re.search(r"""(?:^|;)\s*rel\s*=\s*["']?([^;"', ]+)""",params,re.I)
+        if not rel or rel[1].lower() not in ("canonical","alternate"):
+            continue
+        link = normalize_url(urljoin(meta["url"],target))
+        if rel[1].lower() == "canonical":
+            previous = seen.setdefault("canonical",link)
+            if previous != link or link != (meta.get("resolved_canonical") or meta["url"]):
+                issues.add("header_canonical_conflict")
+        else:
+            lang = re.search(r"""(?:^|;)\s*hreflang\s*=\s*["']?([\w-]+)""",params,re.I)
+            if lang and seen.setdefault(lang[1].lower(),meta["alternates"].get(lang[1].lower(),link)) != link:
+                issues.add("header_hreflang_conflict")
+    return issues
+
+
+def deadlines(value, now=None):
+    for line in value.splitlines():
+        scope = "*"
+        for part in re.split(r",\s*(?=[a-zA-Z*])",line):
+            key, sep, rest = part.partition(":")
+            if sep and key.strip().lower() not in _ROBOTS_VALUE_DIRECTIVES | {"unavailable_after"}:
+                scope = key.strip().lower()
+                part = rest
+            if scope in ("*","googlebot"):
+                code = expiration(part, now)
+                if code:
+                    yield code
+
+
 def _header_noindex(value):
     if not value:
         return False
@@ -205,23 +237,11 @@ def check(args, result, old, new):
                 if not sep or not _HEADER_NAME_RE.fullmatch(name):
                     raise ValueError
                 if name.lower() == "link":
-                    for target, params in re.findall(r"<([^>]+)>([^<]*)",value):
-                        rel = re.search(r"""(?:^|;)\s*rel\s*=\s*["']?([^;"', ]+)""",params,re.I)
-                        if not rel or rel[1].lower() not in ("canonical","alternate"):
-                            continue
-                        for route, filename in routes.items():
-                            if not fnmatchcase(route, pattern):
-                                continue
-                            meta = new[filename]["_meta"]
-                            link = normalize_url(urljoin(meta["url"],target))
-                            if rel[1].lower() == "canonical":
-                                previous = canonical_headers.setdefault(route,link)
-                                if previous != link or link != (meta.get("resolved_canonical") or meta["url"]):
-                                    findings.append({"code":"header_canonical_conflict","file":filename})
-                            else:
-                                lang = re.search(r"""(?:^|;)\s*hreflang\s*=\s*["']?([\w-]+)""",params,re.I)
-                                if lang and meta["alternates"].get(lang[1].lower(),link) != link:
-                                    findings.append({"code":"header_hreflang_conflict","file":filename})
+                    for route, filename in routes.items():
+                        if fnmatchcase(route, pattern):
+                            seen = canonical_headers.setdefault(route,{})
+                            for code in sorted(header_links(value,new[filename]["_meta"],seen)):
+                                findings.append({"code":code,"file":filename})
                 if name.lower() == "x-robots-tag":
                     value = value.strip()
                     if value:
@@ -260,11 +280,8 @@ def check(args, result, old, new):
             issue("http_error")
         if _header_noindex(row.get("robots", "")):
             issue("header_noindex")
-        for line in row.get("robots","").splitlines():
-            if re.match(r"^\s*(?:googlebot\s*:\s*)?unavailable_after\s*:",line,re.I):
-                expired = expiration(line)
-                if expired:
-                    issue(expired)
+        for code in deadlines(row.get("robots","")):
+            issue(code)
         if "html" in row and path in routes:
             report = renders.get(path)
             if report is None:
@@ -278,6 +295,8 @@ def check(args, result, old, new):
                         findings[-1].update(before=before, after=after, device=getattr(args,"device",None))
                 for key, label in (("titles","title"),("headings","h1")):
                     loss(label,len(source[key]),len(final[key]))
+                    if source[key] and final[key] and source[key] != final[key]:
+                        issue("render_" + label + "_changed")
                 links = set(source.get("internal",()))
                 loss("link",len(links),len(links.intersection(final["links"])))
                 originals = set(source["alternates"].items())

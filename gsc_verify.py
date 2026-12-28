@@ -13,7 +13,7 @@ from collections import defaultdict
 from pathlib import Path
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
-from gsc_page import inspect_markup, normalize_url
+from gsc_page import inspect_markup, normalize_url, query_keys
 
 
 def _resolve_entrypoints(base, entrypoints=None):
@@ -147,7 +147,7 @@ def scan(
             raise ValueError("duplicate route")
         routes.add(url)
         raw = path.read_bytes()
-        key = (url, hashlib.sha256(raw).digest())
+        key = (url, hashlib.sha256(",".join(sorted(query_keys())).encode()+b"\0"+raw).digest())
         reusable = cache is not None and b"unavailable_after" not in raw.lower() and b"&#" not in raw
         if reusable and key in cache:
             report, texts = cache[key]
@@ -179,10 +179,11 @@ def scan(
         links = codes["_meta"].pop("links", ())
         codes["_meta"]["internal"] = sorted(link for link in links if link.startswith(base))
         if graph is not None:
-            graph[url] = {"sources": [], "targets": [], "broken": [],
-                          "nofollow": [link for link in codes["_meta"]["nofollow"] if link.startswith(base)],
+            followed = {u.partition("?")[0] for u in links if u not in codes["_meta"]["nofollow"]}
+            graph[url] = {"variants":sorted(u for u in links if u.startswith(base) and "?" in u),"sources": [], "targets": [], "broken": [],
+                          "nofollow": sorted({u.partition("?")[0] for u in codes["_meta"]["nofollow"] if u.startswith(base)} - followed),
                           "parameterized":codes["_meta"]["parameterized"]}
-            for link in sorted({normalize_url(link) for link in links}):
+            for link in sorted({normalize_url(link).partition("?")[0] for link in links}):
                 if not link.startswith(base) or link == url:
                     continue
                 if Path(urlsplit(link).path).suffix.lower() in ("", ".html", ".htm"):
